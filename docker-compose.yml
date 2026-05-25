@@ -1,0 +1,22 @@
+version: "3.8"
+
+services:
+  # Redis: used to store and read real-time task progress (key=task_id, value=percentage)
+  redis:
+    image: redis:7-alpine
+    container_name: invoice_redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  # RabbitMQ: used as a message queue — backend pushes tasks here, worker consumes them
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: invoice_rabbitmq
+    ports:
+      - "5672:5672"    # AMQP protocol port (used by pika in Python)
+      - "15672:15672"  # RabbitMQ Management UI (http://localhost:15672)
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    restart: unless-stopped

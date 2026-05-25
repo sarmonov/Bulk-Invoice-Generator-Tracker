@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bulk Invoice Generator & Tracker</title>
+
+  <!-- Vue 3 via CDN — no build step needed -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .card {
+      background: #1e293b;
+      border-radius: 16px;
+      padding: 48px 56px;
+      width: 560px;
+      box-shadow: 0 25px 60px rgba(0,0,0,0.5);
+      text-align: center;
+    }
+
+    h1 {
+      font-size: 1.6rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+      color: #f1f5f9;
+    }
+
+    .subtitle {
+      color: #94a3b8;
+      font-size: 0.9rem;
+      margin-bottom: 40px;
+    }
+
+    /* ── Generate button ── */
+    .btn-generate {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #fff;
+      border: none;
+      padding: 14px 36px;
+      font-size: 1rem;
+      font-weight: 600;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.1s;
+      letter-spacing: 0.4px;
+    }
+    .btn-generate:hover:not(:disabled) { opacity: 0.88; transform: translateY(-1px); }
+    .btn-generate:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* ── Progress section ── */
+    .progress-section { margin-top: 36px; text-align: left; }
+
+    .progress-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.85rem;
+      color: #94a3b8;
+      margin-bottom: 10px;
+    }
+
+    .progress-track {
+      background: #334155;
+      border-radius: 99px;
+      height: 14px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #6366f1, #06b6d4);
+      transition: width 0.4s ease;
+    }
+
+    /* ── Task metadata ── */
+    .task-meta {
+      margin-top: 16px;
+      font-size: 0.78rem;
+      color: #475569;
+      word-break: break-all;
+    }
+
+    /* ── Success banner ── */
+    .success-banner {
+      margin-top: 28px;
+      background: #064e3b;
+      border: 1px solid #10b981;
+      color: #6ee7b7;
+      border-radius: 10px;
+      padding: 14px 20px;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+
+    /* ── Error banner ── */
+    .error-banner {
+      margin-top: 28px;
+      background: #450a0a;
+      border: 1px solid #ef4444;
+      color: #fca5a5;
+      border-radius: 10px;
+      padding: 14px 20px;
+      font-size: 0.9rem;
+    }
+
+    /* ── Status chip ── */
+    .chip {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 99px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #1d4ed8;
+      color: #bfdbfe;
+      margin-left: 8px;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+
+<body>
+<div id="app">
+  <div class="card">
+    <h1>Bulk Invoice Generator</h1>
+    <p class="subtitle">Powered by FastAPI · RabbitMQ · Redis · Vue 3</p>
+
+    <!-- ── Trigger button ── -->
+    <button
+      class="btn-generate"
+      :disabled="isProcessing"
+      @click="startGeneration"
+    >
+      {{ isProcessing ? 'Generating…' : 'Generate 100,000 Invoices' }}
+      <span v-if="isProcessing" class="chip">LIVE</span>
+    </button>
+
+    <!-- ── Progress bar — shown only after task starts ── -->
+    <div v-if="taskId" class="progress-section">
+      <div class="progress-label">
+        <span>Progress</span>
+        <span>{{ progress.toFixed(1) }}%</span>
+      </div>
+
+      <div class="progress-track">
+        <!-- Width bound to `progress` state, transitions smoothly via CSS -->
+        <div class="progress-fill" :style="{ width: progress + '%' }"></div>
+      </div>
+
+      <p class="task-meta">Task ID: {{ taskId }}</p>
+    </div>
+
+    <!-- ── Success message ── -->
+    <div v-if="isDone" class="success-banner">
+      All invoices generated successfully!
+    </div>
+
+    <!-- ── Error message ── -->
+    <div v-if="errorMsg" class="error-banner">
+      {{ errorMsg }}
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref } = Vue
+
+const API_BASE = "http://localhost:8000"  // FastAPI server address
+
+createApp({
+  setup() {
+    const taskId      = ref(null)   // UUID returned by the backend
+    const progress    = ref(0)      // 0–100 percentage from Redis via API
+    const isProcessing = ref(false) // disables the button while running
+    const isDone      = ref(false)  // triggers success banner
+    const errorMsg    = ref("")     // surface API errors to the user
+
+    let pollInterval = null         // holds the setInterval handle
+
+    // ------------------------------------------------------------------
+    // startGeneration()
+    // Calls POST /api/generate → receives task_id → starts polling loop
+    // ------------------------------------------------------------------
+    async function startGeneration() {
+      // Reset state from any previous run
+      taskId.value      = null
+      progress.value    = 0
+      isDone.value      = false
+      errorMsg.value    = ""
+      isProcessing.value = true
+
+      try {
+        // POST to FastAPI — backend queues the job in RabbitMQ and returns instantly
+        const res = await fetch(`${API_BASE}/api/generate`, { method: "POST" })
+        if (!res.ok) throw new Error(`Server error: ${res.status}`)
+
+        const data = await res.json()
+        taskId.value = data.task_id   // store task_id to poll progress
+
+        // Begin polling every 500 ms
+        // The backend reads the task's current progress from Redis on each call
+        pollInterval = setInterval(pollProgress, 500)
+
+      } catch (err) {
+        errorMsg.value = `Failed to start: ${err.message}`
+        isProcessing.value = false
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // pollProgress()
+    // Calls GET /api/progress/{task_id} → updates the progress bar
+    // Stops polling when progress reaches 100
+    // ------------------------------------------------------------------
+    async function pollProgress() {
+      try {
+        const res = await fetch(`${API_BASE}/api/progress/${taskId.value}`)
+        if (!res.ok) throw new Error(`Poll error: ${res.status}`)
+
+        const data = await res.json()
+        progress.value = data.progress   // Vue reactivity updates the bar width
+
+        if (data.progress >= 100) {
+          // Task complete — stop the polling loop and update UI
+          clearInterval(pollInterval)
+          progress.value   = 100
+          isDone.value     = true
+          isProcessing.value = false
+        }
+
+      } catch (err) {
+        clearInterval(pollInterval)
+        errorMsg.value   = `Polling failed: ${err.message}`
+        isProcessing.value = false
+      }
+    }
+
+    return { taskId, progress, isProcessing, isDone, errorMsg, startGeneration }
+  }
+}).mount("#app")
+</script>
+</body>
+</html>
